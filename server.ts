@@ -235,7 +235,7 @@ function startScheduler(): void {
   }, 60_000);
 }
 
-async function createApp() {
+export function createApiApp() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
@@ -718,6 +718,12 @@ async function createApp() {
     }
   });
 
+  return app;
+}
+
+async function startLocalServer() {
+  const app = createApiApp();
+
   // Vite dev middleware or production static assets
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -745,4 +751,6 @@ async function createApp() {
   });
 }
 
-createApp();
+if (!process.env.VERCEL) {
+  void startLocalServer();
+}
