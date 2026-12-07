@@ -1,0 +1,6 @@
+{
+  "name": "Fiado em Dia",
+  "description": "Controle de contas a receber e devedores para lojas com envio automático de lembretes de cobrança via WhatsApp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
