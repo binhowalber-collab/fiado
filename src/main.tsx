@@ -13,3 +13,11 @@ if (savedTheme === 'dark' || (!savedTheme && prefersDark)) {
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {
+      // Service worker registration failure should not block app usage
+    });
+  });
+}
