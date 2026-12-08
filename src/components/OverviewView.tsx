@@ -297,7 +297,7 @@ export function OverviewView({
               <CompanyLogo size="md" storeName={data.settings.storeName} />
               <div>
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Régua Automática WhatsApp
+                  Cobranças do Dia (WhatsApp Web)
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                   {data.settings.storeName}
@@ -307,20 +307,6 @@ export function OverviewView({
 
             <dl className="mt-5 divide-y divide-slate-200 border-y border-slate-200 text-xs dark:divide-slate-800 dark:border-slate-800">
               <div className="flex items-center justify-between py-2.5">
-                <dt className="text-slate-500 dark:text-slate-400">Agendamento automático</dt>
-                <dd
-                  className={`font-medium ${
-                    data.settings.autoSendEnabled
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {data.settings.autoSendEnabled
-                    ? `Ativo (${data.settings.sendHour})`
-                    : 'Pausado'}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between py-2.5">
                 <dt className="text-slate-500 dark:text-slate-400">Canal configurado</dt>
                 <dd className="font-medium text-slate-900 dark:text-slate-100">
                   {data.whatsappCloudConfigured
@@ -329,13 +315,13 @@ export function OverviewView({
                 </dd>
               </div>
               <div className="flex items-center justify-between py-2.5">
-                <dt className="text-slate-500 dark:text-slate-400">Regras habilitadas</dt>
+                <dt className="text-slate-500 dark:text-slate-400">Modelos habilitados</dt>
                 <dd className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
                   {enabledRulesCount} de {data.rules.length}
                 </dd>
               </div>
               <div className="flex items-center justify-between py-2.5">
-                <dt className="text-slate-500 dark:text-slate-400">Última varredura</dt>
+                <dt className="text-slate-500 dark:text-slate-400">Última geração</dt>
                 <dd className="font-mono text-slate-700 dark:text-slate-300">
                   {data.settings.lastSchedulerRunAt
                     ? formatDateTimeBR(data.settings.lastSchedulerRunAt)
@@ -353,7 +339,7 @@ export function OverviewView({
               className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500 whitespace-nowrap"
             >
               <Play className="h-3.5 w-3.5" />
-              {runningAutomation ? 'Processando régua...' : 'Executar Régua Agora'}
+              {runningAutomation ? 'Gerando cobranças...' : 'Gerar Cobranças do Dia (WhatsApp Web)'}
             </button>
             <button
               type="button"

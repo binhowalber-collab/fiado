@@ -82,7 +82,7 @@ export function LogsView({
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500 whitespace-nowrap shrink-0"
           >
             <Play className="h-3.5 w-3.5" />
-            {runningAutomation ? 'Processando...' : 'Executar Régua Agora'}
+            {runningAutomation ? 'Gerando...' : 'Gerar Cobranças do Dia (WhatsApp Web)'}
           </button>
         </div>
       </div>
@@ -94,7 +94,7 @@ export function LogsView({
               Nenhum disparo registrado ainda
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Clique em &ldquo;Executar Régua Agora&rdquo; ou envie um lembrete diretamente por uma conta a receber.
+              Clique em &ldquo;Gerar Cobranças do Dia (WhatsApp Web)&rdquo; ou envie um lembrete diretamente por uma conta a receber.
             </p>
           </div>
         ) : (

@@ -1,3 +1,4 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -234,6 +235,48 @@ export function saveDatabase(db: StoreDatabase): void {
   fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf-8');
   fs.renameSync(tmpFile, STORE_FILE);
   cachedDb = db;
+}
+
+export async function loadUserStore(
+  supabase: SupabaseClient,
+  userId: string,
+): Promise<StoreDatabase> {
+  const { data, error } = await supabase
+    .from('user_stores')
+    .select('data')
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Erro ao carregar dados no Supabase: ${error.message}`);
+  }
+
+  if (data?.data) {
+    return data.data as StoreDatabase;
+  }
+
+  const initial = createInitialDatabase();
+  await saveUserStore(supabase, userId, initial);
+  return initial;
+}
+
+export async function saveUserStore(
+  supabase: SupabaseClient,
+  userId: string,
+  db: StoreDatabase,
+): Promise<void> {
+  const { error } = await supabase.from('user_stores').upsert(
+    {
+      user_id: userId,
+      data: db,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'user_id' },
+  );
+
+  if (error) {
+    throw new Error(`Erro ao salvar dados no Supabase: ${error.message}`);
+  }
 }
 
 export function newId(prefix: string): string {

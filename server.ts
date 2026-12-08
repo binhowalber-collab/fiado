@@ -1,13 +1,12 @@
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadDatabase, newId, saveDatabase } from './server/store.ts';
+import { loadUserStore, newId, saveUserStore } from './server/store.ts';
 import {
   diffDaysFromToday,
   dispatchWhatsAppMessage,
-  getCurrentSaoPauloHHMM,
   getTodayISODate,
   isValidPhoneDigits,
   isWhatsAppCloudConfigured,
@@ -36,6 +35,19 @@ const supabaseServer =
       })
     : null;
 
+interface AuthenticatedRequest extends express.Request {
+  userId: string;
+  supabase: SupabaseClient;
+}
+
+function asyncRoute(
+  handler: (req: AuthenticatedRequest, res: express.Response) => Promise<void>,
+): express.RequestHandler {
+  return (req, res, next) => {
+    void handler(req as AuthenticatedRequest, res).catch(next);
+  };
+}
+
 async function requireAuth(
   req: express.Request,
   res: express.Response,
@@ -59,7 +71,12 @@ async function requireAuth(
     return;
   }
 
-  (req as express.Request & { userId?: string }).userId = data.user.id;
+  const authedReq = req as AuthenticatedRequest;
+  authedReq.userId = data.user.id;
+  authedReq.supabase = createClient(supabaseUrl, supabaseAnonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { headers: { Authorization: `Bearer ${token}` } },
+  });
   next();
 }
 
@@ -106,8 +123,12 @@ function findBestRuleForDebt(
   return null;
 }
 
-async function runAutomationSweep(forceToday = false): Promise<AutomationRunSummary> {
-  const db = loadDatabase();
+async function runAutomationSweep(
+  supabase: SupabaseClient,
+  userId: string,
+  forceToday = false,
+): Promise<AutomationRunSummary> {
+  const db = await loadUserStore(supabase, userId);
   const today = getTodayISODate();
   const now = new Date();
   const cooldownMs = Math.max(1, db.settings.cooldownHours || 24) * 3_600_000;
@@ -197,7 +218,7 @@ async function runAutomationSweep(forceToday = false): Promise<AutomationRunSumm
   }
 
   db.settings.lastSchedulerRunAt = new Date().toISOString();
-  saveDatabase(db);
+  await saveUserStore(supabase, userId, db);
 
   return {
     evaluatedDebts,
@@ -209,152 +230,137 @@ async function runAutomationSweep(forceToday = false): Promise<AutomationRunSumm
   };
 }
 
-function startScheduler(): void {
-  let sweepInProgress = false;
-
-  setInterval(async () => {
-    if (sweepInProgress) return;
-    const db = loadDatabase();
-    if (!db.settings.autoSendEnabled) return;
-
-    const today = getTodayISODate();
-    const lastRunDay = db.settings.lastSchedulerRunAt?.slice(0, 10);
-    if (lastRunDay === today) return;
-
-    const nowHHMM = getCurrentSaoPauloHHMM();
-    if (nowHHMM < (db.settings.sendHour || '09:00')) return;
-
-    sweepInProgress = true;
-    try {
-      await runAutomationSweep(false);
-    } catch (err) {
-      console.error('Erro no agendador de cobranças:', err);
-    } finally {
-      sweepInProgress = false;
-    }
-  }, 60_000);
-}
-
 export function createApiApp() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
-
-  // Ensure initial DB exists on startup
-  loadDatabase();
 
   app.use('/api', (req, res, next) => {
     void requireAuth(req, res, next);
   });
 
-  app.get('/api/bootstrap', (_req, res) => {
-    const db = loadDatabase();
-    res.json({
-      ...db,
-      whatsappCloudConfigured: isWhatsAppCloudConfigured(),
-      serverDate: getTodayISODate(),
-    });
-  });
+  app.get(
+    '/api/bootstrap',
+    asyncRoute(async (req, res) => {
+      const db = await loadUserStore(req.supabase, req.userId);
+      res.json({
+        ...db,
+        whatsappCloudConfigured: isWhatsAppCloudConfigured(),
+        serverDate: getTodayISODate(),
+      });
+    }),
+  );
 
   // Customers CRUD
-  app.post('/api/customers', (req, res) => {
-    const { name, phone, document, notes, autoRemind } = req.body ?? {};
-    if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 120) {
-      res.status(400).json({ error: 'Informe um nome válido (2 a 120 caracteres).' });
-      return;
-    }
-
-    const normalizedPhone = normalizePhoneDigits(typeof phone === 'string' ? phone : '');
-    if (!isValidPhoneDigits(normalizedPhone)) {
-      res.status(400).json({ error: 'Informe um número de WhatsApp válido com DDD.' });
-      return;
-    }
-
-    const db = loadDatabase();
-    const customer: Customer = {
-      id: newId('cust'),
-      name: name.trim(),
-      phone: normalizedPhone,
-      document: typeof document === 'string' ? document.trim().slice(0, 40) : '',
-      notes: typeof notes === 'string' ? notes.trim().slice(0, 400) : '',
-      autoRemind: typeof autoRemind === 'boolean' ? autoRemind : true,
-      createdAt: new Date().toISOString(),
-    };
-
-    db.customers.unshift(customer);
-    saveDatabase(db);
-    res.status(201).json(customer);
-  });
-
-  app.patch('/api/customers/:id', (req, res) => {
-    const db = loadDatabase();
-    const customer = db.customers.find((c) => c.id === req.params.id);
-    if (!customer) {
-      res.status(404).json({ error: 'Cliente não encontrado.' });
-      return;
-    }
-
-    const { name, phone, document, notes, autoRemind } = req.body ?? {};
-    if (name !== undefined) {
+  app.post(
+    '/api/customers',
+    asyncRoute(async (req, res) => {
+      const { name, phone, document, notes, autoRemind } = req.body ?? {};
       if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 120) {
-        res.status(400).json({ error: 'Nome inválido.' });
+        res.status(400).json({ error: 'Informe um nome válido (2 a 120 caracteres).' });
         return;
       }
-      customer.name = name.trim();
-    }
 
-    if (phone !== undefined) {
-      const normalized = normalizePhoneDigits(typeof phone === 'string' ? phone : '');
-      if (!isValidPhoneDigits(normalized)) {
-        res.status(400).json({ error: 'WhatsApp inválido.' });
+      const normalizedPhone = normalizePhoneDigits(typeof phone === 'string' ? phone : '');
+      if (!isValidPhoneDigits(normalizedPhone)) {
+        res.status(400).json({ error: 'Informe um número de WhatsApp válido com DDD.' });
         return;
       }
-      customer.phone = normalized;
-    }
 
-    if (document !== undefined && typeof document === 'string') {
-      customer.document = document.trim().slice(0, 40);
-    }
+      const db = await loadUserStore(req.supabase, req.userId);
+      const customer: Customer = {
+        id: newId('cust'),
+        name: name.trim(),
+        phone: normalizedPhone,
+        document: typeof document === 'string' ? document.trim().slice(0, 40) : '',
+        notes: typeof notes === 'string' ? notes.trim().slice(0, 400) : '',
+        autoRemind: typeof autoRemind === 'boolean' ? autoRemind : true,
+        createdAt: new Date().toISOString(),
+      };
 
-    if (notes !== undefined && typeof notes === 'string') {
-      customer.notes = notes.trim().slice(0, 400);
-    }
+      db.customers.unshift(customer);
+      await saveUserStore(req.supabase, req.userId, db);
+      res.status(201).json(customer);
+    }),
+  );
 
-    if (typeof autoRemind === 'boolean') {
-      customer.autoRemind = autoRemind;
-    }
+  app.patch(
+    '/api/customers/:id',
+    asyncRoute(async (req, res) => {
+      const db = await loadUserStore(req.supabase, req.userId);
+      const customer = db.customers.find((c) => c.id === req.params.id);
+      if (!customer) {
+        res.status(404).json({ error: 'Cliente não encontrado.' });
+        return;
+      }
 
-    saveDatabase(db);
-    res.json(customer);
-  });
+      const { name, phone, document, notes, autoRemind } = req.body ?? {};
+      if (name !== undefined) {
+        if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 120) {
+          res.status(400).json({ error: 'Nome inválido.' });
+          return;
+        }
+        customer.name = name.trim();
+      }
 
-  app.delete('/api/customers/:id', (req, res) => {
-    const db = loadDatabase();
-    const index = db.customers.findIndex((c) => c.id === req.params.id);
-    if (index === -1) {
-      res.status(404).json({ error: 'Cliente não encontrado.' });
-      return;
-    }
+      if (phone !== undefined) {
+        const normalized = normalizePhoneDigits(typeof phone === 'string' ? phone : '');
+        if (!isValidPhoneDigits(normalized)) {
+          res.status(400).json({ error: 'WhatsApp inválido.' });
+          return;
+        }
+        customer.phone = normalized;
+      }
 
-    const hasOpenDebt = db.debts.some(
-      (d) => d.customerId === req.params.id && d.status === 'open',
-    );
-    if (hasOpenDebt) {
-      res.status(400).json({
-        error: 'Não é possível excluir um cliente com contas em aberto. Quite ou remova as contas primeiro.',
-      });
-      return;
-    }
+      if (document !== undefined && typeof document === 'string') {
+        customer.document = document.trim().slice(0, 40);
+      }
 
-    db.customers.splice(index, 1);
-    db.debts = db.debts.filter((d) => d.customerId !== req.params.id);
-    saveDatabase(db);
-    res.json({ ok: true });
-  });
+      if (notes !== undefined && typeof notes === 'string') {
+        customer.notes = notes.trim().slice(0, 400);
+      }
+
+      if (typeof autoRemind === 'boolean') {
+        customer.autoRemind = autoRemind;
+      }
+
+      await saveUserStore(req.supabase, req.userId, db);
+      res.json(customer);
+    }),
+  );
+
+  app.delete(
+    '/api/customers/:id',
+    asyncRoute(async (req, res) => {
+      const db = await loadUserStore(req.supabase, req.userId);
+      const index = db.customers.findIndex((c) => c.id === req.params.id);
+      if (index === -1) {
+        res.status(404).json({ error: 'Cliente não encontrado.' });
+        return;
+      }
+
+      const hasOpenDebt = db.debts.some(
+        (d) => d.customerId === req.params.id && d.status === 'open',
+      );
+      if (hasOpenDebt) {
+        res.status(400).json({
+          error: 'Não é possível excluir um cliente com contas em aberto. Quite ou remova as contas primeiro.',
+        });
+        return;
+      }
+
+      db.customers.splice(index, 1);
+      db.debts = db.debts.filter((d) => d.customerId !== req.params.id);
+      await saveUserStore(req.supabase, req.userId, db);
+      res.json({ ok: true });
+    }),
+  );
 
   // Debts CRUD
-  app.post('/api/debts', (req, res) => {
-    const { customerId, description, amount, dueDate, installments } = req.body ?? {};
-    const db = loadDatabase();
+  app.post(
+    '/api/debts',
+    asyncRoute(async (req, res) => {
+      const { customerId, description, amount, dueDate, installments } = req.body ?? {};
+      const db = await loadUserStore(req.supabase, req.userId);
 
     const customer = db.customers.find((c) => c.id === customerId);
     if (!customer) {
@@ -408,67 +414,76 @@ export function createApiApp() {
       created.push(debt);
     }
 
-    saveDatabase(db);
-    res.status(201).json(created);
-  });
+      await saveUserStore(req.supabase, req.userId, db);
+      res.status(201).json(created);
+    }),
+  );
 
-  app.patch('/api/debts/:id', (req, res) => {
-    const db = loadDatabase();
-    const debt = db.debts.find((d) => d.id === req.params.id);
-    if (!debt) {
-      res.status(404).json({ error: 'Conta não encontrada.' });
-      return;
-    }
-
-    const { description, dueDate, originalAmount } = req.body ?? {};
-    if (description !== undefined) {
-      if (typeof description !== 'string' || description.trim().length < 2 || description.trim().length > 200) {
-        res.status(400).json({ error: 'Descrição inválida.' });
+  app.patch(
+    '/api/debts/:id',
+    asyncRoute(async (req, res) => {
+      const db = await loadUserStore(req.supabase, req.userId);
+      const debt = db.debts.find((d) => d.id === req.params.id);
+      if (!debt) {
+        res.status(404).json({ error: 'Conta não encontrada.' });
         return;
       }
-      debt.description = description.trim();
-    }
 
-    if (dueDate !== undefined) {
-      if (!isISODateString(dueDate)) {
-        res.status(400).json({ error: 'Data de vencimento inválida.' });
+      const { description, dueDate, originalAmount } = req.body ?? {};
+      if (description !== undefined) {
+        if (typeof description !== 'string' || description.trim().length < 2 || description.trim().length > 200) {
+          res.status(400).json({ error: 'Descrição inválida.' });
+          return;
+        }
+        debt.description = description.trim();
+      }
+
+      if (dueDate !== undefined) {
+        if (!isISODateString(dueDate)) {
+          res.status(400).json({ error: 'Data de vencimento inválida.' });
+          return;
+        }
+        debt.dueDate = dueDate;
+      }
+
+      if (originalAmount !== undefined) {
+        const parsed = Number(originalAmount);
+        if (!Number.isFinite(parsed) || parsed < debt.paidAmount || parsed <= 0 || parsed > 1_000_000) {
+          res.status(400).json({
+            error: 'O valor total não pode ser menor que o valor já pago.',
+          });
+          return;
+        }
+        debt.originalAmount = Number(parsed.toFixed(2));
+        debt.status = debt.paidAmount >= debt.originalAmount ? 'paid' : 'open';
+      }
+
+      await saveUserStore(req.supabase, req.userId, db);
+      res.json(debt);
+    }),
+  );
+
+  app.delete(
+    '/api/debts/:id',
+    asyncRoute(async (req, res) => {
+      const db = await loadUserStore(req.supabase, req.userId);
+      const idx = db.debts.findIndex((d) => d.id === req.params.id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Conta não encontrada.' });
         return;
       }
-      debt.dueDate = dueDate;
-    }
 
-    if (originalAmount !== undefined) {
-      const parsed = Number(originalAmount);
-      if (!Number.isFinite(parsed) || parsed < debt.paidAmount || parsed <= 0 || parsed > 1_000_000) {
-        res.status(400).json({
-          error: 'O valor total não pode ser menor que o valor já pago.',
-        });
-        return;
-      }
-      debt.originalAmount = Number(parsed.toFixed(2));
-      debt.status = debt.paidAmount >= debt.originalAmount ? 'paid' : 'open';
-    }
-
-    saveDatabase(db);
-    res.json(debt);
-  });
-
-  app.delete('/api/debts/:id', (req, res) => {
-    const db = loadDatabase();
-    const idx = db.debts.findIndex((d) => d.id === req.params.id);
-    if (idx === -1) {
-      res.status(404).json({ error: 'Conta não encontrada.' });
-      return;
-    }
-
-    db.debts.splice(idx, 1);
-    saveDatabase(db);
-    res.json({ ok: true });
-  });
+      db.debts.splice(idx, 1);
+      await saveUserStore(req.supabase, req.userId, db);
+      res.json({ ok: true });
+    }),
+  );
 
   // Register full or partial payment
-  app.post('/api/debts/:id/payments', (req, res) => {
-    const db = loadDatabase();
+  app.post(
+    '/api/debts/:id/payments',
+    asyncRoute(async (req, res) => {
+      const db = await loadUserStore(req.supabase, req.userId);
     const debt = db.debts.find((d) => d.id === req.params.id);
     if (!debt) {
       res.status(404).json({ error: 'Conta não encontrada.' });
@@ -508,142 +523,157 @@ export function createApiApp() {
       debt.status = 'paid';
     }
 
-    saveDatabase(db);
-    res.json(debt);
-  });
+      await saveUserStore(req.supabase, req.userId, db);
+      res.json(debt);
+    }),
+  );
 
   // Rules management
-  app.post('/api/rules', (req, res) => {
-    const { name, offsetDays, enabled, template } = req.body ?? {};
-    if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100) {
-      res.status(400).json({ error: 'Nome da regra inválido.' });
-      return;
-    }
-    const parsedOffset = Math.floor(Number(offsetDays));
-    if (!Number.isFinite(parsedOffset) || parsedOffset < -60 || parsedOffset > 365) {
-      res.status(400).json({ error: 'Dias de disparo deve estar entre -60 e 365.' });
-      return;
-    }
-    if (typeof template !== 'string' || template.trim().length < 5 || template.trim().length > 1200) {
-      res.status(400).json({ error: 'Modelo de mensagem inválido.' });
-      return;
-    }
-
-    const db = loadDatabase();
-    const rule: ReminderRule = {
-      id: newId('rule'),
-      name: name.trim(),
-      offsetDays: parsedOffset,
-      enabled: typeof enabled === 'boolean' ? enabled : true,
-      template: template.trim(),
-    };
-    db.rules.push(rule);
-    db.rules.sort((a, b) => a.offsetDays - b.offsetDays);
-    saveDatabase(db);
-    res.status(201).json(rule);
-  });
-
-  app.put('/api/rules/:id', (req, res) => {
-    const db = loadDatabase();
-    const rule = db.rules.find((r) => r.id === req.params.id);
-    if (!rule) {
-      res.status(404).json({ error: 'Regra não encontrada.' });
-      return;
-    }
-
-    const { name, offsetDays, enabled, template } = req.body ?? {};
-    if (name !== undefined) {
+  app.post(
+    '/api/rules',
+    asyncRoute(async (req, res) => {
+      const { name, offsetDays, enabled, template } = req.body ?? {};
       if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100) {
         res.status(400).json({ error: 'Nome da regra inválido.' });
         return;
       }
-      rule.name = name.trim();
-    }
-
-    if (offsetDays !== undefined) {
-      const parsed = Math.floor(Number(offsetDays));
-      if (!Number.isFinite(parsed) || parsed < -60 || parsed > 365) {
-        res.status(400).json({ error: 'Dias de disparo inválido.' });
+      const parsedOffset = Math.floor(Number(offsetDays));
+      if (!Number.isFinite(parsedOffset) || parsedOffset < -60 || parsedOffset > 365) {
+        res.status(400).json({ error: 'Dias de disparo deve estar entre -60 e 365.' });
         return;
       }
-      rule.offsetDays = parsed;
-    }
-
-    if (typeof enabled === 'boolean') {
-      rule.enabled = enabled;
-    }
-
-    if (template !== undefined) {
       if (typeof template !== 'string' || template.trim().length < 5 || template.trim().length > 1200) {
         res.status(400).json({ error: 'Modelo de mensagem inválido.' });
         return;
       }
-      rule.template = template.trim();
-    }
 
-    db.rules.sort((a, b) => a.offsetDays - b.offsetDays);
-    saveDatabase(db);
-    res.json(rule);
-  });
+      const db = await loadUserStore(req.supabase, req.userId);
+      const rule: ReminderRule = {
+        id: newId('rule'),
+        name: name.trim(),
+        offsetDays: parsedOffset,
+        enabled: typeof enabled === 'boolean' ? enabled : true,
+        template: template.trim(),
+      };
+      db.rules.push(rule);
+      db.rules.sort((a, b) => a.offsetDays - b.offsetDays);
+      await saveUserStore(req.supabase, req.userId, db);
+      res.status(201).json(rule);
+    }),
+  );
 
-  app.delete('/api/rules/:id', (req, res) => {
-    const db = loadDatabase();
-    const idx = db.rules.findIndex((r) => r.id === req.params.id);
-    if (idx === -1) {
-      res.status(404).json({ error: 'Regra não encontrada.' });
-      return;
-    }
-    db.rules.splice(idx, 1);
-    saveDatabase(db);
-    res.json({ ok: true });
-  });
+  app.put(
+    '/api/rules/:id',
+    asyncRoute(async (req, res) => {
+      const db = await loadUserStore(req.supabase, req.userId);
+      const rule = db.rules.find((r) => r.id === req.params.id);
+      if (!rule) {
+        res.status(404).json({ error: 'Regra não encontrada.' });
+        return;
+      }
+
+      const { name, offsetDays, enabled, template } = req.body ?? {};
+      if (name !== undefined) {
+        if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100) {
+          res.status(400).json({ error: 'Nome da regra inválido.' });
+          return;
+        }
+        rule.name = name.trim();
+      }
+
+      if (offsetDays !== undefined) {
+        const parsed = Math.floor(Number(offsetDays));
+        if (!Number.isFinite(parsed) || parsed < -60 || parsed > 365) {
+          res.status(400).json({ error: 'Dias de disparo inválido.' });
+          return;
+        }
+        rule.offsetDays = parsed;
+      }
+
+      if (typeof enabled === 'boolean') {
+        rule.enabled = enabled;
+      }
+
+      if (template !== undefined) {
+        if (typeof template !== 'string' || template.trim().length < 5 || template.trim().length > 1200) {
+          res.status(400).json({ error: 'Modelo de mensagem inválido.' });
+          return;
+        }
+        rule.template = template.trim();
+      }
+
+      db.rules.sort((a, b) => a.offsetDays - b.offsetDays);
+      await saveUserStore(req.supabase, req.userId, db);
+      res.json(rule);
+    }),
+  );
+
+  app.delete(
+    '/api/rules/:id',
+    asyncRoute(async (req, res) => {
+      const db = await loadUserStore(req.supabase, req.userId);
+      const idx = db.rules.findIndex((r) => r.id === req.params.id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Regra não encontrada.' });
+        return;
+      }
+      db.rules.splice(idx, 1);
+      await saveUserStore(req.supabase, req.userId, db);
+      res.json({ ok: true });
+    }),
+  );
 
   // Settings
-  app.put('/api/settings', (req, res) => {
-    const db = loadDatabase();
-    const { storeName, pixKey, autoSendEnabled, sendHour, cooldownHours } = req.body ?? {};
+  app.put(
+    '/api/settings',
+    asyncRoute(async (req, res) => {
+      const db = await loadUserStore(req.supabase, req.userId);
+      const { storeName, pixKey, autoSendEnabled, sendHour, cooldownHours } = req.body ?? {};
 
-    if (storeName !== undefined) {
-      if (typeof storeName !== 'string' || storeName.trim().length < 2 || storeName.trim().length > 100) {
-        res.status(400).json({ error: 'Nome da loja inválido.' });
-        return;
+      if (storeName !== undefined) {
+        if (typeof storeName !== 'string' || storeName.trim().length < 2 || storeName.trim().length > 100) {
+          res.status(400).json({ error: 'Nome da loja inválido.' });
+          return;
+        }
+        db.settings.storeName = storeName.trim();
       }
-      db.settings.storeName = storeName.trim();
-    }
 
-    if (pixKey !== undefined && typeof pixKey === 'string') {
-      db.settings.pixKey = pixKey.trim().slice(0, 140);
-    }
-
-    if (typeof autoSendEnabled === 'boolean') {
-      db.settings.autoSendEnabled = autoSendEnabled;
-    }
-
-    if (sendHour !== undefined) {
-      if (typeof sendHour !== 'string' || !/^\d{2}:\d{2}$/.test(sendHour)) {
-        res.status(400).json({ error: 'Horário de envio inválido.' });
-        return;
+      if (pixKey !== undefined && typeof pixKey === 'string') {
+        db.settings.pixKey = pixKey.trim().slice(0, 140);
       }
-      db.settings.sendHour = sendHour;
-    }
 
-    if (cooldownHours !== undefined) {
-      const parsed = Math.floor(Number(cooldownHours));
-      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 168) {
-        res.status(400).json({ error: 'Intervalo mínimo deve ser entre 1 e 168 horas.' });
-        return;
+      if (typeof autoSendEnabled === 'boolean') {
+        db.settings.autoSendEnabled = autoSendEnabled;
       }
-      db.settings.cooldownHours = parsed;
-    }
 
-    saveDatabase(db);
-    res.json(db.settings);
-  });
+      if (sendHour !== undefined) {
+        if (typeof sendHour !== 'string' || !/^\d{2}:\d{2}$/.test(sendHour)) {
+          res.status(400).json({ error: 'Horário de envio inválido.' });
+          return;
+        }
+        db.settings.sendHour = sendHour;
+      }
+
+      if (cooldownHours !== undefined) {
+        const parsed = Math.floor(Number(cooldownHours));
+        if (!Number.isFinite(parsed) || parsed < 1 || parsed > 168) {
+          res.status(400).json({ error: 'Intervalo mínimo deve ser entre 1 e 168 horas.' });
+          return;
+        }
+        db.settings.cooldownHours = parsed;
+      }
+
+      await saveUserStore(req.supabase, req.userId, db);
+      res.json(db.settings);
+    }),
+  );
 
   // Manual WhatsApp Reminder Send
-  app.post('/api/reminders/send', async (req, res) => {
-    const { debtId, ruleId, customMessage } = req.body ?? {};
-    const db = loadDatabase();
+  app.post(
+    '/api/reminders/send',
+    asyncRoute(async (req, res) => {
+      const { debtId, ruleId, customMessage } = req.body ?? {};
+      const db = await loadUserStore(req.supabase, req.userId);
 
     const debt = db.debts.find((d) => d.id === debtId);
     if (!debt) {
@@ -702,21 +732,32 @@ export function createApiApp() {
       debt.lastReminderRuleId = logEntry.ruleId;
     }
 
-    saveDatabase(db);
-    res.json(logEntry);
-  });
+      await saveUserStore(req.supabase, req.userId, db);
+      res.json(logEntry);
+    }),
+  );
 
-  // Trigger automated sweep manually
-  app.post('/api/automation/run', async (_req, res) => {
-    try {
-      const summary = await runAutomationSweep(true);
+  // Trigger WhatsApp Web daily queue sweep
+  app.post(
+    '/api/automation/run',
+    asyncRoute(async (req, res) => {
+      const summary = await runAutomationSweep(req.supabase, req.userId, true);
       res.json(summary);
-    } catch (err) {
+    }),
+  );
+
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Erro ao executar a régua de cobrança.',
+        error: err instanceof Error ? err.message : 'Erro interno no servidor.',
       });
-    }
-  });
+    },
+  );
 
   return app;
 }
@@ -747,7 +788,6 @@ async function startLocalServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Fiado em Dia server listening on http://localhost:${PORT}`);
-    startScheduler();
   });
 }
 
