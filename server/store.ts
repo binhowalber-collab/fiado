@@ -237,14 +237,16 @@ export function saveDatabase(db: StoreDatabase): void {
   cachedDb = db;
 }
 
+const SHARED_STORE_ID = 'main';
+
 export async function loadUserStore(
   supabase: SupabaseClient,
   userId: string,
 ): Promise<StoreDatabase> {
   const { data, error } = await supabase
-    .from('user_stores')
+    .from('shared_store')
     .select('data')
-    .eq('user_id', userId)
+    .eq('id', SHARED_STORE_ID)
     .maybeSingle();
 
   if (error) {
@@ -265,13 +267,14 @@ export async function saveUserStore(
   userId: string,
   db: StoreDatabase,
 ): Promise<void> {
-  const { error } = await supabase.from('user_stores').upsert(
+  const { error } = await supabase.from('shared_store').upsert(
     {
-      user_id: userId,
+      id: SHARED_STORE_ID,
       data: db,
+      updated_by: userId,
       updated_at: new Date().toISOString(),
     },
-    { onConflict: 'user_id' },
+    { onConflict: 'id' },
   );
 
   if (error) {
