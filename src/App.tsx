@@ -1,4 +1,5 @@
 import type { Session } from '@supabase/supabase-js';
+import { RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthView } from './components/AuthView';
 import { AutomationView } from './components/AutomationView';
@@ -36,6 +37,13 @@ export default function App() {
   const [loadError, setLoadError] = useState('');
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [pullDistance, setPullDistance] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const pullRef = useRef<{ startX: number; startY: number; active: boolean }>({
+    startX: 0,
+    startY: 0,
+    active: false,
+  });
   const edgeSwipeRef = useRef<{ x: number; y: number; edge: 'left' | 'right' | null }>({
     x: 0,
     y: 0,
@@ -43,8 +51,8 @@ export default function App() {
   });
 
   useEffect(() => {
-    const EDGE_ZONE_PX = 40;
-    const MIN_SWIPE_PX = 45;
+    const EDGE_ZONE_PX = 64;
+    const MIN_SWIPE_PX = 36;
 
     const handleTouchStart = (e: TouchEvent) => {
       if (mobileMenuOpen || window.innerWidth >= 1024 || e.touches.length !== 1) {
@@ -61,28 +69,134 @@ export default function App() {
       edgeSwipeRef.current = { x: touch.clientX, y: touch.clientY, edge };
     };
 
-    const handleTouchEnd = (e: TouchEvent) => {
+    const tryOpenFromTouch = (touch: Touch) => {
       const start = edgeSwipeRef.current;
-      edgeSwipeRef.current.edge = null;
-      if (!start.edge || mobileMenuOpen || e.changedTouches.length === 0) return;
+      if (!start.edge || mobileMenuOpen) return;
 
-      const touch = e.changedTouches[0];
       const dx = touch.clientX - start.x;
       const dy = touch.clientY - start.y;
-      if (Math.abs(dx) < MIN_SWIPE_PX || Math.abs(dx) <= Math.abs(dy) * 1.2) return;
+
+      if (Math.abs(dy) > 20 && Math.abs(dy) > Math.abs(dx)) {
+        edgeSwipeRef.current.edge = null;
+        return;
+      }
+
+      if (Math.abs(dx) < MIN_SWIPE_PX || Math.abs(dx) <= Math.abs(dy) * 1.1) return;
 
       if ((start.edge === 'left' && dx > 0) || (start.edge === 'right' && dx < 0)) {
+        edgeSwipeRef.current.edge = null;
         setMobileMenuOpen(true);
       }
     };
 
-    window.addEventListener('touchstart', handleTouchStart, { passive: true });
-    window.addEventListener('touchend', handleTouchEnd, { passive: true });
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      tryOpenFromTouch(e.touches[0]);
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      if (e.changedTouches.length > 0) {
+        tryOpenFromTouch(e.changedTouches[0]);
+      }
+      edgeSwipeRef.current.edge = null;
+    };
+
+    const handleTouchCancel = () => {
+      edgeSwipeRef.current.edge = null;
+    };
+
+    document.addEventListener('touchstart', handleTouchStart, { passive: true });
+    document.addEventListener('touchmove', handleTouchMove, { passive: true });
+    document.addEventListener('touchend', handleTouchEnd, { passive: true });
+    document.addEventListener('touchcancel', handleTouchCancel, { passive: true });
     return () => {
-      window.removeEventListener('touchstart', handleTouchStart);
-      window.removeEventListener('touchend', handleTouchEnd);
+      document.removeEventListener('touchstart', handleTouchStart);
+      document.removeEventListener('touchmove', handleTouchMove);
+      document.removeEventListener('touchend', handleTouchEnd);
+      document.removeEventListener('touchcancel', handleTouchCancel);
     };
   }, [mobileMenuOpen]);
+
+  useEffect(() => {
+    const PULL_THRESHOLD = 64;
+    const MAX_PULL = 96;
+    let currentPull = 0;
+
+    const resetPull = () => {
+      pullRef.current.active = false;
+      currentPull = 0;
+      setPullDistance(0);
+    };
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (
+        isRefreshing ||
+        mobileMenuOpen ||
+        window.scrollY > 0 ||
+        e.touches.length !== 1
+      ) {
+        pullRef.current.active = false;
+        return;
+      }
+      const touch = e.touches[0];
+      pullRef.current = { startX: touch.clientX, startY: touch.clientY, active: true };
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (!pullRef.current.active || isRefreshing || e.touches.length !== 1) return;
+      if (window.scrollY > 0) {
+        resetPull();
+        return;
+      }
+
+      const touch = e.touches[0];
+      const dy = touch.clientY - pullRef.current.startY;
+      const dx = touch.clientX - pullRef.current.startX;
+
+      if (dy <= 0) {
+        if (currentPull > 0) {
+          currentPull = 0;
+          setPullDistance(0);
+        }
+        return;
+      }
+
+      if (currentPull === 0 && (dy < 12 || dy <= Math.abs(dx) * 1.5)) {
+        if (Math.abs(dx) > 20 && Math.abs(dx) > dy) {
+          pullRef.current.active = false;
+        }
+        return;
+      }
+
+      currentPull = Math.min(MAX_PULL, Math.round(dy * 0.45));
+      setPullDistance(currentPull);
+    };
+
+    const handleTouchEnd = () => {
+      if (!pullRef.current.active) return;
+      pullRef.current.active = false;
+
+      if (currentPull >= PULL_THRESHOLD) {
+        setIsRefreshing(true);
+        setPullDistance(PULL_THRESHOLD);
+        window.location.reload();
+      } else {
+        currentPull = 0;
+        setPullDistance(0);
+      }
+    };
+
+    document.addEventListener('touchstart', handleTouchStart, { passive: true });
+    document.addEventListener('touchmove', handleTouchMove, { passive: true });
+    document.addEventListener('touchend', handleTouchEnd, { passive: true });
+    document.addEventListener('touchcancel', resetPull, { passive: true });
+    return () => {
+      document.removeEventListener('touchstart', handleTouchStart);
+      document.removeEventListener('touchmove', handleTouchMove);
+      document.removeEventListener('touchend', handleTouchEnd);
+      document.removeEventListener('touchcancel', resetPull);
+    };
+  }, [isRefreshing, mobileMenuOpen]);
 
   const [isDark, setIsDark] = useState<boolean>(() =>
     typeof document !== 'undefined'
@@ -350,7 +464,34 @@ export default function App() {
     '';
 
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="flex min-h-screen touch-pan-y bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      {(pullDistance > 0 || isRefreshing) && (
+        <div
+          style={{
+            transform: `translate(-50%, ${Math.max(8, pullDistance - 24)}px)`,
+          }}
+          className="pointer-events-none fixed top-[env(safe-area-inset-top)] left-1/2 z-50 flex items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-3.5 py-1.5 text-xs font-medium text-slate-700 shadow-lg backdrop-blur dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-200"
+        >
+          <RefreshCw
+            className={`h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 ${
+              isRefreshing ? 'animate-spin' : ''
+            }`}
+            style={
+              isRefreshing
+                ? undefined
+                : { transform: `rotate(${Math.min(360, pullDistance * 4)}deg)` }
+            }
+          />
+          <span>
+            {isRefreshing
+              ? 'Recarregando...'
+              : pullDistance >= 64
+                ? 'Solte para recarregar'
+                : 'Puxe para recarregar'}
+          </span>
+        </div>
+      )}
+
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
