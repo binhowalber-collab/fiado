@@ -1,5 +1,5 @@
 import type { Session } from '@supabase/supabase-js';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthView } from './components/AuthView';
 import { AutomationView } from './components/AutomationView';
 import { CustomersView } from './components/CustomersView';
@@ -36,6 +36,53 @@ export default function App() {
   const [loadError, setLoadError] = useState('');
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const edgeSwipeRef = useRef<{ x: number; y: number; edge: 'left' | 'right' | null }>({
+    x: 0,
+    y: 0,
+    edge: null,
+  });
+
+  useEffect(() => {
+    const EDGE_ZONE_PX = 40;
+    const MIN_SWIPE_PX = 45;
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (mobileMenuOpen || window.innerWidth >= 1024 || e.touches.length !== 1) {
+        edgeSwipeRef.current.edge = null;
+        return;
+      }
+      const touch = e.touches[0];
+      let edge: 'left' | 'right' | null = null;
+      if (touch.clientX <= EDGE_ZONE_PX) {
+        edge = 'left';
+      } else if (touch.clientX >= window.innerWidth - EDGE_ZONE_PX) {
+        edge = 'right';
+      }
+      edgeSwipeRef.current = { x: touch.clientX, y: touch.clientY, edge };
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      const start = edgeSwipeRef.current;
+      edgeSwipeRef.current.edge = null;
+      if (!start.edge || mobileMenuOpen || e.changedTouches.length === 0) return;
+
+      const touch = e.changedTouches[0];
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      if (Math.abs(dx) < MIN_SWIPE_PX || Math.abs(dx) <= Math.abs(dy) * 1.2) return;
+
+      if ((start.edge === 'left' && dx > 0) || (start.edge === 'right' && dx < 0)) {
+        setMobileMenuOpen(true);
+      }
+    };
+
+    window.addEventListener('touchstart', handleTouchStart, { passive: true });
+    window.addEventListener('touchend', handleTouchEnd, { passive: true });
+    return () => {
+      window.removeEventListener('touchstart', handleTouchStart);
+      window.removeEventListener('touchend', handleTouchEnd);
+    };
+  }, [mobileMenuOpen]);
 
   const [isDark, setIsDark] = useState<boolean>(() =>
     typeof document !== 'undefined'
@@ -329,7 +376,7 @@ export default function App() {
           onSignOut={() => void handleSignOut()}
         />
 
-        <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">
+        <main className="mx-auto w-full max-w-7xl flex-1 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-6 lg:p-8">
           {toast && (
             <div
               className={`mb-5 flex items-center justify-between rounded-lg border px-4 py-3 text-sm ${

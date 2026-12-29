@@ -116,30 +116,32 @@ export function AuthView({ isDark, onToggleTheme }: AuthViewProps) {
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <header className="flex h-16 items-center justify-between px-4 sm:px-8">
-        <div className="flex items-center gap-2.5">
-          <CompanyLogo size="md" storeName="Fiado em Dia" />
-          <span className="font-display text-base font-bold tracking-tight">Fiado em Dia</span>
-        </div>
+      <header className="pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+        <div className="flex h-16 items-center justify-between px-4 sm:px-8">
+          <div className="flex items-center gap-2.5">
+            <CompanyLogo size="md" storeName="Fiado em Dia" />
+            <span className="font-display text-base font-bold tracking-tight">Fiado em Dia</span>
+          </div>
 
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          aria-label={isDark ? 'Ativar modo claro' : 'Ativar modo noturno'}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-        >
-          {isDark ? (
-            <>
-              <Sun className="h-3.5 w-3.5 text-amber-400" />
-              <span className="hidden sm:inline">Modo Claro</span>
-            </>
-          ) : (
-            <>
-              <Moon className="h-3.5 w-3.5 text-slate-600" />
-              <span className="hidden sm:inline">Modo Noturno</span>
-            </>
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={isDark ? 'Ativar modo claro' : 'Ativar modo noturno'}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            {isDark ? (
+              <>
+                <Sun className="h-3.5 w-3.5 text-amber-400" />
+                <span className="hidden sm:inline">Modo Claro</span>
+              </>
+            ) : (
+              <>
+                <Moon className="h-3.5 w-3.5 text-slate-600" />
+                <span className="hidden sm:inline">Modo Noturno</span>
+              </>
+            )}
+          </button>
+        </div>
       </header>
 
       <main className="flex flex-1 items-center justify-center px-4 py-8">

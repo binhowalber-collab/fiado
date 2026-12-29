@@ -6,6 +6,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { useRef } from 'react';
 import { formatDateBR } from '../utils/format';
 import { CompanyLogo } from './CompanyLogo';
 
@@ -77,6 +78,8 @@ export function Sidebar({
   storeName,
   serverDate,
 }: SidebarProps) {
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
   return (
     <>
       {/* Desktop Sidebar */}
@@ -107,12 +110,32 @@ export function Sidebar({
 
       {/* Mobile Sidebar Drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div
+          className="fixed inset-0 z-50 flex lg:hidden"
+          onTouchStart={(e) => {
+            if (e.touches.length === 1) {
+              touchStartRef.current = {
+                x: e.touches[0].clientX,
+                y: e.touches[0].clientY,
+              };
+            }
+          }}
+          onTouchEnd={(e) => {
+            const start = touchStartRef.current;
+            touchStartRef.current = null;
+            if (!start || e.changedTouches.length === 0) return;
+            const dx = e.changedTouches[0].clientX - start.x;
+            const dy = e.changedTouches[0].clientY - start.y;
+            if (dx < -45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+              onCloseMobile();
+            }
+          }}
+        >
           <div
             className="fixed inset-0 bg-slate-900/50 dark:bg-black/60"
             onClick={onCloseMobile}
           />
-          <aside className="relative z-10 flex w-64 flex-col bg-white shadow-xl dark:bg-slate-900">
+          <aside className="relative z-10 flex w-64 flex-col bg-white pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] shadow-xl dark:bg-slate-900">
             <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5 dark:border-slate-800">
               <div className="flex items-center gap-2.5">
                 <CompanyLogo size="sm" storeName={storeName} />
